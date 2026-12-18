@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Deadbolt - Credential</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="form-page">
+
+    <h1>{{ "Add credential" if mode == "add" else "Edit credential" }}</h1>
+
+    <form method="POST" autocomplete="off">
+
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+
+        <label>Website or service</label>
+        <input name="website" value="{{ record.get('website', '') }}"
+               maxlength="120" required>
+
+        <br><br>
+
+        <label>Username</label>
+        <input name="username" value="{{ record.get('username', '') }}"
+               maxlength="150" required>
+
+        <br><br>
+
+        <label>Password</label>
+        <input type="password" name="password"
+               value="{{ record.get('password', '') }}"
+               maxlength="512" required>
+
+        <br><br>
+
+        <label>Notes</label>
+        <textarea name="notes" maxlength="1000">{{ record.get('notes', '') }}</textarea>
+
+        <br><br>
+
+        <button type="submit">Save credential</button>
+
+    </form>
+
+    <a href="{{ url_for('home') }}">Cancel</a>
+
+</body>
+</html>
