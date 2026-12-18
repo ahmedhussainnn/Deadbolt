@@ -14,6 +14,8 @@ The implementation distinguishes between authentication passwords, which require
 - Credential creation, modification and deletion
 - Cryptographically secure password generation
 - Account lockout following repeated authentication failures
+- Session expiry after 15 minutes without requests
+- Browser security headers and credential integrity warnings
 - User-specific access control
 - Automated security testing
 
@@ -34,11 +36,10 @@ The implementation distinguishes between authentication passwords, which require
 
 The application was developed and tested on macOS using Python 3.14.6.
 
-From the project directory, execute:
+The setup script requires Bash, Python 3.12 or 3.14, pip and the venv module. Use macOS, Linux or WSL on Windows. The original implementation was tested on macOS with Python 3.14.6; the revised automated suite also passed on Linux with Python 3.12.16. From the project directory, execute:
 
 ```bash
-chmod +x setup.sh
-./setup.sh
+bash setup.sh
 ```
 
 The installation script prepares an isolated Python environment, installs the required dependencies, generates local cryptographic keys, executes the security tests and initialises the database.
@@ -51,11 +52,11 @@ http://127.0.0.1:5001
 
 ## Security Architecture
 
-Authentication passwords are processed using salted scrypt hashing. Vault records are serialised and encrypted with Fernet before being persisted in SQLite.
+New authentication passwords are processed using salted scrypt hashing with N=131072, r=8 and p=1. Existing hashes retain their stored cost parameters and can still be verified; they are not automatically upgraded. Vault records are serialised and encrypted with Fernet before being persisted in SQLite.
 
 Each vault operation is restricted to records associated with the authenticated user's identifier. State-changing requests use POST methods and require valid CSRF tokens.
 
-The application also incorporates server-side input validation, parameterised ORM queries, Jinja2 output escaping and temporary account lockout.
+The application also incorporates server-side input validation, parameterised ORM queries, Jinja2 output escaping and temporary account lockout. Permanent sessions renew on requests and expire after 15 minutes of inactivity. Responses carry a restrictive Content Security Policy, frame denial, MIME-sniffing protection, a no-referrer policy and no-store caching instructions. The dashboard warns when a stored credential cannot be authenticated and decrypted.
 
 Separate cryptographic keys are maintained for session signing and vault encryption. Neither the keys nor the database is included in version control.
 
@@ -84,15 +85,13 @@ Run the automated test suite using:
 python -m pytest -v
 ```
 
-The test suite evaluates password hashing, encryption integrity, authentication, protected routes, CSRF validation, account lockout, credential ownership, SQL injection resistance, XSS escaping and password generation.
-
-All ten tests passed during local development.
+The 17-test suite covers password hashing, encryption integrity, authentication, protected routes, CSRF validation (including vault changes), account lockout and expiry, credential ownership (including attempted unauthorised POST changes), SQL injection resistance, XSS escaping, password generation, logout, security headers, sliding session expiry and dashboard integrity warnings. Run the suite to verify the results for your installation.
 
 Tests use an isolated in-memory SQLite database and temporary cryptographic keys.
 
 ## Limitations
 
-Deadbolt is an educational prototype intended for local execution. Production deployment would require HTTPS, additional key-management safeguards and further security assessment. The server-side encryption model does not provide a zero-knowledge architecture.
+Deadbolt is an educational prototype intended for local execution. Production deployment would require HTTPS, Secure session cookies, additional key-management safeguards, password-hashing cost and concurrency testing, broader rate limiting and further security assessment. The server-side encryption model does not provide a zero-knowledge architecture.
 
 Only fictional credentials should be used for demonstration.
 
@@ -103,5 +102,3 @@ Ahmed Usman Hussain
 B207 – Cybersecurity
 
 GISMA University of Applied Sciences
-
-
