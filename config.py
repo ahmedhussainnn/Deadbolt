@@ -1,3 +1,4 @@
+from datetime import timedelta
 from pathlib import Path
 
 INSTANCE = Path(__file__).resolve().parent / "instance"
@@ -12,3 +13,8 @@ class Config:
 
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
+
+    # Session ends after 15 minutes without a request.
+    # Flask refreshes the cookie on each request, so this acts as an idle timeout.
+    PERMANENT_SESSION_LIFETIME = timedelta(minutes=15)
+    SESSION_REFRESH_EACH_REQUEST = True

@@ -54,11 +54,14 @@ def home():
     ).all()
 
     records = []
+    failed = 0
 
     for entry in entries:
         try:
             data = decrypt_record(entry.encrypted_data)
         except InvalidToken:
+            # Tampered or undecryptable record: hide it but tell the user
+            failed += 1
             continue
 
         records.append({
@@ -66,6 +69,10 @@ def home():
             "website": data["website"],
             "username": data["username"]
         })
+
+    if failed:
+        flash(f"{failed} credential(s) failed the integrity check "
+              "and could not be displayed.")
 
     return render_template("home.html", records=records)
 
@@ -133,7 +140,7 @@ def login():
             verify_password(dummy_hash, password)
 
         elif user.locked_until and user.locked_until > now:
-            pass
+            verify_password(dummy_hash, password)
 
         else:
             if user.locked_until:
@@ -146,6 +153,9 @@ def login():
                 db.session.commit()
 
                 session.clear()
+
+                # Expire the session after the configured idle time
+                session.permanent = True
                 login_user(user)
 
                 return redirect(url_for("home"))
@@ -293,15 +303,34 @@ def delete_entry(entry_id):
     return redirect(url_for("home"))
 
 
-# Prevent caching of sensitive responses
+# Prevent caching and add browser security headers
 
 @app.after_request
-def prevent_caching(response):
+def set_security_headers(response):
     response.headers["Cache-Control"] = "no-store"
+
+    # Only allow scripts, styles and images from this server (XSS defence)
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "object-src 'none'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'none'; "
+        "form-action 'self'"
+    )
+
+    # Stop other sites loading Deadbolt in a frame (clickjacking)
+    response.headers["X-Frame-Options"] = "DENY"
+
+    # Stop the browser guessing content types
+    response.headers["X-Content-Type-Options"] = "nosniff"
+
+    # Do not leak Deadbolt URLs to other sites
+    response.headers["Referrer-Policy"] = "no-referrer"
+
     return response
 
 
-# Initialise the database and start Deadbolt
+# Password generator
 @app.route("/generator", methods=["GET", "POST"])
 @login_required
 def generator():

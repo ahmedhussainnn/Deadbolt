@@ -11,7 +11,7 @@ from werkzeug.security import (
 
 
 def hash_password(password):
-    return generate_password_hash(password, method="scrypt")
+    return generate_password_hash(password, method="scrypt:131072:8:1")
 
 
 def verify_password(stored_hash, password):

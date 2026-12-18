@@ -1,8 +1,11 @@
 import re
+from datetime import datetime, timedelta, timezone
 import secrets
 import pytest
 
 from cryptography.fernet import Fernet, InvalidToken
+from itsdangerous import TimestampSigner
+from werkzeug.security import generate_password_hash
 from config import Config
 
 # Isolate testing from the real database and keys.
@@ -77,9 +80,14 @@ def test_password_hashing():
     stored = hash_password(password)
 
     assert stored != password
+    assert stored.startswith("scrypt:131072:8:1$")
     assert verify_password(stored, password)
     assert not verify_password(stored, "wrongpassword")
     assert hash_password(password) != stored
+
+    # Accounts created with the earlier cost remain verifiable.
+    previous_hash = generate_password_hash(password, method="scrypt:32768:8:1")
+    assert verify_password(previous_hash, password)
 
 
 def test_encryption_and_integrity():
@@ -184,3 +192,148 @@ def test_password_generator():
     assert any(c.islower() for c in password)
     assert any(c.isdigit() for c in password)
     assert any(not c.isalnum() for c in password)
+
+# ---- Additional tests ----
+
+def test_cross_account_post_edit_and_delete(client):
+    register(client, "alice")
+    login(client, "alice")
+    add_credential(client)
+
+    with app.app_context():
+        entry = VaultEntry.query.first()
+        entry_id = entry.id
+        original = entry.encrypted_data
+
+    second_client = app.test_client()
+    register(second_client, "bob")
+    login(second_client, "bob")
+
+    edit = submit(second_client, f"/vault/{entry_id}/edit", {
+        "website": "Hijacked",
+        "username": "bob",
+        "password": "BobPassword123!",
+        "notes": ""
+    }, form_path="/vault/add")
+
+    delete = submit(
+        second_client,
+        f"/vault/{entry_id}/delete",
+        {},
+        form_path="/vault/add"
+    )
+
+    assert edit.status_code == 404
+    assert delete.status_code == 404
+
+    with app.app_context():
+        entry = db.session.get(VaultEntry, entry_id)
+
+        assert entry is not None
+        assert entry.encrypted_data == original
+
+
+def test_csrf_on_vault_changes(client):
+    register(client, "alice")
+    login(client, "alice")
+
+    response = client.post("/vault/add", data={
+        "website": "Example Mail",
+        "username": "demo@example.com",
+        "password": "ExampleSecret123!",
+        "notes": ""
+    })
+
+    assert response.status_code == 400
+
+    with app.app_context():
+        assert VaultEntry.query.count() == 0
+
+
+def test_logout_ends_session(client):
+    register(client, "alice")
+    login(client, "alice")
+
+    assert client.get("/").status_code == 200
+
+    submit(client, "/logout", {}, form_path="/")
+
+    assert client.get("/").status_code == 302
+
+
+def test_lockout_expiry(client):
+    register(client, "alice")
+
+    for _ in range(5):
+        login(client, "alice", "wrongpassword")
+
+    # Move the lockout into the past to simulate 15 minutes passing
+    with app.app_context():
+        user = User.query.filter_by(username="alice").first()
+        user.locked_until = datetime.now(timezone.utc).replace(
+            tzinfo=None
+        ) - timedelta(minutes=1)
+        db.session.commit()
+
+    assert login(client, "alice").status_code == 302
+
+    with app.app_context():
+        user = User.query.filter_by(username="alice").first()
+
+        assert user.failed_attempts == 0
+        assert user.locked_until is None
+
+
+def test_security_headers(client):
+    headers = client.get("/login").headers
+
+    policy = headers["Content-Security-Policy"]
+    directives = {part.strip() for part in policy.split(";")}
+    assert {
+        "default-src 'self'", "object-src 'none'",
+        "frame-ancestors 'none'", "base-uri 'none'",
+        "form-action 'self'"
+    } <= directives
+    assert headers["X-Frame-Options"] == "DENY"
+    assert headers["X-Content-Type-Options"] == "nosniff"
+    assert headers["Referrer-Policy"] == "no-referrer"
+    assert headers["Cache-Control"] == "no-store"
+
+
+def test_session_timeout(client, monkeypatch):
+    # Advance the signing clock instead of waiting 15 minutes.
+    clock = [int(datetime.now(timezone.utc).timestamp())]
+    monkeypatch.setattr(TimestampSigner, "get_timestamp", lambda self: clock[0])
+
+    register(client, "alice")
+    response = login(client, "alice")
+
+    assert "Expires=" in response.headers["Set-Cookie"]
+    assert app.permanent_session_lifetime == timedelta(minutes=15)
+    assert app.config["SESSION_REFRESH_EACH_REQUEST"] is True
+
+    # Activity renews the session: 20 minutes in total, but only 10 idle.
+    clock[0] += 10 * 60
+    assert client.get("/").status_code == 200
+    clock[0] += 10 * 60
+    assert client.get("/").status_code == 200
+
+    # Without activity, a signed cookie more than 15 minutes old is rejected.
+    clock[0] += 16 * 60
+    assert client.get("/").status_code == 302
+
+
+def test_dashboard_reports_tampered_record(client):
+    register(client, "alice")
+    login(client, "alice")
+    add_credential(client)
+
+    with app.app_context():
+        entry = VaultEntry.query.first()
+        entry.encrypted_data = "A" + entry.encrypted_data[1:]
+        db.session.commit()
+
+    page = client.get("/").get_data(as_text=True)
+
+    assert "failed the integrity check" in page
+    assert "Example Mail" not in page
